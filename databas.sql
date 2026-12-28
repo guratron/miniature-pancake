@@ -97,6 +97,12 @@ create table if not exists public.voice (
   created_at timestamptz not null default now()
 );
 
+-- Feedback kan vara inspelad i stället för skriven.
+alter table public.feedback add column if not exists audio_path text unique;
+alter table public.feedback drop constraint if exists feedback_body_check;
+alter table public.feedback add constraint feedback_body_check
+  check (length(body) <= 5000 and (length(trim(body)) >= 1 or audio_path is not null));
+
 create or replace function public.is_member() returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.members where user_id = (select auth.uid()));
@@ -218,7 +224,7 @@ grant update (title, category, assignee, notes, every, unit, anchor, due, start_
 grant insert (id, task_id, kind, body, on_date, photo_path, user_id) on public.entries to authenticated;
 grant update (deleted) on public.entries to authenticated;
 grant select on public.feedback to authenticated;
-grant insert (id, body, context, photo_path, user_id) on public.feedback to authenticated;
+grant insert (id, body, context, photo_path, audio_path, user_id) on public.feedback to authenticated;
 
 grant select on public.manuals to authenticated;
 grant insert (id, title, model, status, note, file_path, file_size) on public.manuals to authenticated;

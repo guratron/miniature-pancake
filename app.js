@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "3";
+const VERSION = "4";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
@@ -121,6 +121,8 @@ async function load(force) {
       ]);
       [S.members, S.tasks, S.entries] = [check(m), check(t), check(e)];
       [S.manuals, S.voice] = [man, v].map(optional);
+      // Kolumnen finns först när senaste databas.sql är körd.
+      S.voiceFeedback ||= !(await sb.from("feedback").select("audio_path").limit(1)).error;
       S.loaded = true; S.failed = false;
     } catch (err) {
       note("fel", { during: "hämta", error: String(err.message).slice(0, 300) });
@@ -260,23 +262,30 @@ function feedback() {
     oninput: () => localStorage.setItem("feedback-utkast", text.value) });
   const file = h("input", { type: "file", accept: "image/*" });
   const send = h("button", { className: "btn main" }, "Skicka feedback");
+  const submit = async (blob, seconds, button) => {
+    const ok = await act("feedback", blob ? { seconds } : {}, async () => {
+      const row = { body: text.value.trim(), context, user_id: S.user.id };
+      if (file.files[0]) row.photo_path = await upload("feedback", file.files[0]);
+      if (blob) row.audio_path = await uploadVoice(blob);
+      check(await sb.from("feedback").insert(row));
+    }, button);
+    if (!ok) return false;
+    localStorage.removeItem("feedback-utkast");
+    s.close();
+    toast("Tack, din feedback är sparad.");
+    return true;
+  };
   s.body.append(h("h2", {}, "Feedback på appen"),
     h("form", { className: "form", onsubmit: async e => {
       e.preventDefault();
       if (!text.value.trim()) return;
-      const ok = await act("feedback", {}, async () => {
-        const photo_path = file.files[0] ? await upload("feedback", file.files[0]) : null;
-        check(await sb.from("feedback").insert({ body: text.value.trim(), context, photo_path, user_id: S.user.id }));
-      }, send);
-      if (!ok) return;
-      localStorage.removeItem("feedback-utkast");
-      s.close();
-      toast("Tack, din feedback är sparad.");
+      submit(null, 0, send);
     } },
       field("Din feedback", text), field("Skärmbild (valfritt)", file),
       h("p", { className: "dim small" }, `Det här skickas med: var du är (${task ? task.title : where}), uppgiften som är öppen, dina senaste tryck, tekniska fel och vilken telefon du har.`),
       send));
-  text.focus();
+  if (S.voiceFeedback && canRecord()) s.body.children[0].after(voiceBox(s, "Skicka inspelningen", submit));
+  else text.focus();
 }
 
 function edit(t) {
@@ -332,10 +341,23 @@ function edit(t) {
         check(await sb.from("tasks").update({ deleted: false }).eq("id", t.id));
       }));
     } }, "Ta bort uppgiften"));
-  if (!t && S.voice && window.MediaRecorder && navigator.mediaDevices) s.body.children[0].after(voiceBox(s));
+  if (!t && S.voice && canRecord()) s.body.children[0].after(voiceBox(s, "Spara inspelningen", async (blob, seconds, button) => {
+    const ok = await act("röstmeddelande", { seconds, bytes: blob.size, type: blob.type }, async () => {
+      check(await sb.from("voice").insert({ audio_path: await uploadVoice(blob), seconds, user_id: S.user.id }));
+    }, button);
+    if (ok) { s.close(); toast("Sparat. Blir en uppgift vid nästa synk."); }
+    return ok;
+  }));
   else if (!t) f.title.focus();
 }
-function voiceBox(s) {
+const canRecord = () => window.MediaRecorder && navigator.mediaDevices;
+async function uploadVoice(blob) {
+  const path = `${crypto.randomUUID()}.${blob.type === "audio/mp4" ? "m4a" : "webm"}`;
+  check(await sb.storage.from("voice").upload(path, blob, { contentType: blob.type }));
+  return path;
+}
+// send(blob, sekunder, knapp) sparar inspelningen och svarar false om det misslyckades.
+function voiceBox(s, label, send) {
   const box = h("div", { className: "form" });
   let rec, timer;
   const stop = () => { clearInterval(timer); rec?.cancel(); rec = null; };
@@ -350,7 +372,7 @@ function voiceBox(s) {
     }
     if (!s.dlg.open) { stop(); return; }
     const clock = h("p", { role: "timer" }, "Spelar in 0:00");
-    const save = h("button", { className: "btn main grow", type: "button", onclick: finish }, "Spara inspelningen");
+    const save = h("button", { className: "btn main grow", type: "button", onclick: finish }, label);
     timer = setInterval(() => {
       const n = rec.seconds();
       clock.textContent = `Spelar in ${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
@@ -362,13 +384,7 @@ function voiceBox(s) {
       const { blob, seconds } = await rec.finish();
       clock.textContent = "Sparar …";
       const retry = async () => {
-        const ok = await act("röstmeddelande", { seconds, bytes: blob.size, type: blob.type }, async () => {
-          const audio_path = `${crypto.randomUUID()}.${blob.type === "audio/mp4" ? "m4a" : "webm"}`;
-          check(await sb.storage.from("voice").upload(audio_path, blob, { contentType: blob.type }));
-          check(await sb.from("voice").insert({ audio_path, seconds, user_id: S.user.id }));
-        }, save);
-        if (ok) { s.close(); toast("Sparat. Blir en uppgift vid nästa synk."); }
-        else { clock.textContent = "Inspelningen är inte sparad än."; save.onclick = null; save.replaceWith(h("button", { className: "btn main grow", type: "button", onclick: retry }, "Försök spara igen")); }
+        if (!await send(blob, seconds, save)) { clock.textContent = "Inspelningen är inte sparad än."; save.onclick = null; save.replaceWith(h("button", { className: "btn main grow", type: "button", onclick: retry }, "Försök spara igen")); }
       };
       await retry();
     }
@@ -426,7 +442,7 @@ function editManual(m) {
 function snoozeOptions(t) {
   const now = today(), from = t.due && t.due > now ? t.due : now;
   const saturday = shift(now, (6 - parse(now).getDay() + 7) % 7 || 7, "day");
-  const list = [["Imorgon", shift(now, 1, "day")], ["Till helgen", saturday], ["1 vecka", shift(from, 1, "week")], ["1 månad", shift(from, 1, "month")]];
+  const list = [["Imorgon", shift(now, 1, "day")], ["Till helgen", saturday], ["1 vecka", shift(from, 1, "week")], ["2 veckor", shift(from, 2, "week")], ["1 månad", shift(from, 1, "month")]];
   // Visa bara det som verkligen flyttar fram uppgiften, och inget datum två gånger.
   return list.filter(([label, d]) => d > from && !(label === "Till helgen" && list.some(x => x[0] !== label && x[1] === d)));
 }
@@ -544,8 +560,10 @@ function todo() {
   return [
     group("Försenat", pick(t => t.due && t.due < now), "late"),
     group("Denna vecka", pick(t => t.due >= now && t.due <= sunday)),
-    group("Kommande månad", pick(t => t.due > sunday && t.due <= month)),
-    group("Senare", pick(t => t.due > sunday && t.due > month)),
+    // Det som upprepas ligger för sig, så att det inte blandas med sådant som skjutits upp.
+    group("Kommande månad", pick(t => !t.every && t.due > sunday && t.due <= month)),
+    group("Senare", pick(t => !t.every && t.due > sunday && t.due > month)),
+    group("Återkommande", pick(t => t.every && t.due > sunday)),
     group("Utan datum", pick(t => !t.due)),
   ];
 }
