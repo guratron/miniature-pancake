@@ -1,11 +1,11 @@
 "use strict";
-const VERSION = "2";
+const VERSION = "3";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
-const S = { user: null, members: [], tasks: [], entries: [], view: "todo", who: "", cat: "", loaded: false };
+const S = { user: null, members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", who: "", cat: "", loaded: false };
 const trail = [];   // senaste händelserna, följer med feedback
 const sheets = [];  // öppna dialoger, överst sist
 let sb;
@@ -104,18 +104,23 @@ async function act(name, info, fn, button) {
 }
 
 // ---------- Data ----------
+// Tabeller från en nyare version av databas.sql än den som körts: funktionen döljs i stället för att allt stannar.
+const optional = r => r.error?.code === "PGRST205" ? null : check(r);
 let loading;
 async function load(force) {
   if (loading) { await loading; if (!force) return; }
   loading = (async () => {
     try {
-      const [m, t, e] = await Promise.all([
+      const [m, t, e, man, v] = await Promise.all([
         sb.from("members").select("user_id,name").order("name"),
         sb.from("tasks").select("id,title,category,assignee,notes,every,unit,anchor,due,start_on,done_on,rev").eq("deleted", false),
         sb.from("entries").select("id,task_id,kind,body,on_date,next_due,photo_path,user_id,created_at").eq("deleted", false)
           .order("on_date", { ascending: false }).order("created_at", { ascending: false }).limit(1000),
+        sb.from("manuals").select("id,title,model,status,note,file_path,file_size,rev").eq("deleted", false),
+        sb.from("voice").select("id,audio_path,seconds,user_id,created_at").order("created_at"),
       ]);
       [S.members, S.tasks, S.entries] = [check(m), check(t), check(e)];
+      [S.manuals, S.voice] = [man, v].map(optional);
       S.loaded = true; S.failed = false;
     } catch (err) {
       note("fel", { during: "hämta", error: String(err.message).slice(0, 300) });
@@ -126,14 +131,24 @@ async function load(force) {
   loading = null;
   if (!S.user) return;
   // Rita bara om när något ändrats, annars stängs öppna menyer vid varje bakgrundshämtning.
-  const sig = JSON.stringify([S.members, S.tasks, S.entries, S.failed, today()]);
+  const sig = JSON.stringify([S.members, S.tasks, S.entries, S.manuals, S.voice, S.failed, today()]);
   if (sig === S.sig) return;
   S.sig = sig;
   render();
   for (const s of [...sheets]) s.refresh?.();
 }
-async function update(t, fields) {
-  const rows = check(await sb.from("tasks").update(fields).eq("id", t.id).eq("rev", t.rev).select("id"));
+// Länkar till privata filer gäller en timme. De hämtas i förväg, eftersom iPhone blockerar fönster som öppnas efter en väntan.
+async function sign(bucket, paths) {
+  const old = paths.filter(p => !(S.urls[p]?.until > Date.now()));
+  if (!old.length) return;
+  for (const p of old) S.urls[p] = { until: Date.now() + 30000 };
+  const { data } = await sb.storage.from(bucket).createSignedUrls(old, 3600);
+  let got = false;
+  for (const d of data || []) if (d.signedUrl) { S.urls[d.path] = { url: d.signedUrl, until: Date.now() + 50 * 60000 }; got = true; }
+  if (got) render();
+}
+async function update(t, fields, table = "tasks") {
+  const rows = check(await sb.from(table).update(fields).eq("id", t.id).eq("rev", t.rev).select("id"));
   if (!rows.length) throw new Changed();
 }
 
@@ -179,6 +194,18 @@ function photo(path, alt) {
   return img;
 }
 
+async function record() {
+  const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t));
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const rec = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 48000 }), parts = [], start = Date.now();
+  rec.ondataavailable = e => e.data.size && parts.push(e.data);
+  const ended = new Promise(r => { rec.onstop = r; });
+  rec.start(1000);
+  const off = () => { if (rec.state !== "inactive") rec.stop(); stream.getTracks().forEach(t => t.stop()); };
+  return { seconds: () => Math.round((Date.now() - start) / 1000), cancel: off,
+    async finish() { const seconds = this.seconds(); off(); await ended; return { seconds, blob: new Blob(parts, { type: type.split(";")[0] }) }; } };
+}
+
 // ---------- Dialoger ----------
 // Feedbackknappen finns i varje dialog, eftersom sidan bakom inte går att trycka på.
 function sheet(name, info = {}) {
@@ -191,6 +218,7 @@ function sheet(name, info = {}) {
     body);
   s.close = () => s.dlg.close();
   s.dlg.addEventListener("close", () => {
+    s.onclose?.();
     sheets.splice(sheets.indexOf(s), 1);
     if (s.dlg.contains(toastEl)) {
       const open = toastEl.matches(":popover-open");
@@ -208,9 +236,10 @@ function sheet(name, info = {}) {
 const field = (label, input) => h("label", { className: "field" }, h("span", {}, label), input);
 const options = (sel, list) => list.map(([v, l]) => h("option", { value: v, selected: v === sel }, l));
 
+const TITLES = { todo: "Att göra", done: "Klart", manuals: "Manualer" };
 function feedback() {
   const s0 = sheets.at(-1);
-  const where = s0 ? s0.name : (S.view === "todo" ? "Att göra" : "Klart");
+  const where = s0 ? s0.name : TITLES[S.view];
   const taskId = s0?.info.task;
   const task = S.tasks.find(t => t.id === taskId);
   const draft = localStorage.getItem("feedback-utkast") || "";
@@ -303,7 +332,95 @@ function edit(t) {
         check(await sb.from("tasks").update({ deleted: false }).eq("id", t.id));
       }));
     } }, "Ta bort uppgiften"));
-  if (!t) f.title.focus();
+  if (!t && S.voice && window.MediaRecorder && navigator.mediaDevices) s.body.children[0].after(voiceBox(s));
+  else if (!t) f.title.focus();
+}
+function voiceBox(s) {
+  const box = h("div", { className: "form" });
+  let rec, timer;
+  const stop = () => { clearInterval(timer); rec?.cancel(); rec = null; };
+  s.onclose = stop;
+  const idle = () => box.replaceChildren(h("button", { className: "btn", type: "button", onclick: start }, "Tala in i stället"));
+  async function start(e) {
+    e.target.disabled = true;
+    note("spelar in");
+    try { rec = await record(); } catch (err) {
+      note("fel", { during: "mikrofon", error: String(err).slice(0, 200) });
+      idle(); toast("Mikrofonen gick inte att använda. Tillåt den i webbläsaren."); return;
+    }
+    if (!s.dlg.open) { stop(); return; }
+    const clock = h("p", { role: "timer" }, "Spelar in 0:00");
+    const save = h("button", { className: "btn main grow", type: "button", onclick: finish }, "Spara inspelningen");
+    timer = setInterval(() => {
+      const n = rec.seconds();
+      clock.textContent = `Spelar in ${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+      if (n >= 180) finish();
+    }, 500);
+    async function finish() {
+      if (save.disabled) return;
+      save.disabled = true; clearInterval(timer);
+      const { blob, seconds } = await rec.finish();
+      clock.textContent = "Sparar …";
+      const retry = async () => {
+        const ok = await act("röstmeddelande", { seconds, bytes: blob.size, type: blob.type }, async () => {
+          const audio_path = `${crypto.randomUUID()}.${blob.type === "audio/mp4" ? "m4a" : "webm"}`;
+          check(await sb.storage.from("voice").upload(audio_path, blob, { contentType: blob.type }));
+          check(await sb.from("voice").insert({ audio_path, seconds, user_id: S.user.id }));
+        }, save);
+        if (ok) { s.close(); toast("Sparat. Blir en uppgift vid nästa synk."); }
+        else { clock.textContent = "Inspelningen är inte sparad än."; save.onclick = null; save.replaceWith(h("button", { className: "btn main grow", type: "button", onclick: retry }, "Försök spara igen")); }
+      };
+      await retry();
+    }
+    box.replaceChildren(clock, h("div", { className: "wrap" }, save, h("button", { className: "btn", type: "button", onclick: () => { stop(); idle(); } }, "Avbryt")));
+  }
+  idle();
+  return box;
+}
+
+const STATUS = { saknas: "Saknas", utdaterad: "Utdaterad", finns: "Finns" };
+function editManual(m) {
+  const s = sheet(m ? "Ändra manual" : "Ny manual", m ? { manual: m.id } : {});
+  const f = {
+    title: h("input", { value: m?.title || "", required: true, maxLength: 200, autocomplete: "off" }),
+    model: h("input", { value: m?.model || "", maxLength: 200, autocomplete: "off" }),
+    status: h("select", {}, options(m?.status || "saknas", Object.entries(STATUS))),
+    note: h("textarea", { value: m?.note || "", maxLength: 5000 }),
+  };
+  s.values = () => Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf", onchange: () => { if (file.files[0]) f.status.value = "finns"; } });
+  const save = h("button", { className: "btn main" }, m ? "Spara" : "Lägg till");
+  s.body.append(h("h2", {}, m ? m.title : "Ny manual"),
+    h("form", { className: "form", onsubmit: async e => {
+      e.preventDefault();
+      if (!f.title.value.trim()) { f.title.focus(); return; }
+      const pdf = file.files[0];
+      if (pdf && pdf.size > 50 * 1048576) { toast("Filen är större än 50 MB och går inte att ladda upp."); return; }
+      const row = { title: f.title.value.trim(), model: f.model.value.trim(), status: f.status.value, note: f.note.value.trim() };
+      if (row.status === "finns" && !pdf && !m?.file_path) { toast("Välj en PDF, eller sätt status till Saknas."); return; }
+      const label = save.textContent;
+      save.textContent = pdf ? "Laddar upp …" : "Sparar …";
+      const ok = await act(m ? "ändra manual" : "ny manual", { manual: m?.id, bytes: pdf?.size }, async () => {
+        if (pdf) {
+          row.file_path = `app/${crypto.randomUUID()}.pdf`; row.file_size = pdf.size;
+          check(await sb.storage.from("manuals").upload(row.file_path, pdf, { contentType: "application/pdf" }));
+        }
+        if (m) return update(m, row, "manuals");
+        check(await sb.from("manuals").insert({ id: slug(row.title), ...row }));
+      }, save);
+      save.textContent = label;
+      if (ok) { s.close(); toast("Manualen är sparad."); }
+    } },
+      field("Produkt", f.title), field("Modell", f.model), field("Status", f.status),
+      field(m?.file_path ? "Byt PDF" : "Lägg till PDF", file), field("Anteckning", f.note), save),
+    m && h("button", { className: "btn danger", type: "button", onclick: async e => {
+      if (!confirm(`Ta bort ”${m.title}” från listan?`)) return;
+      if (!await act("ta bort manual", { manual: m.id }, () => update(m, { deleted: true }, "manuals"), e.target)) return;
+      s.close();
+      toast("Manualen är borttagen.", "Ångra", () => act("ångra borttagning", { manual: m.id }, async () => {
+        check(await sb.from("manuals").update({ deleted: false }).eq("id", m.id));
+      }));
+    } }, "Ta bort från listan"));
 }
 
 function snoozeOptions(t) {
@@ -432,6 +549,36 @@ function todo() {
     group("Utan datum", pick(t => !t.due)),
   ];
 }
+function manuals() {
+  const list = [...S.manuals].sort((a, b) => a.title.localeCompare(b.title, "sv"));
+  if (!list.length) return [h("p", { className: "empty" }, "Inga manualer än. Lägg till en med knappen Ny.")];
+  sign("manuals", list.map(m => m.file_path).filter(Boolean));
+  const mb = n => n ? `${Math.max(.1, n / 1048576).toLocaleString("sv-SE", { maximumFractionDigits: n > 1e7 ? 0 : 1 })} MB` : "";
+  const row = m => {
+    const text = [h("strong", {}, m.title), h("span", { className: "dim small" }, [m.model, m.note, m.file_path && mb(m.file_size)].filter(Boolean).join(" · "))];
+    const url = m.file_path && S.urls[m.file_path]?.url;
+    return h("li", {},
+      url ? h("a", { className: "row full", href: url, target: "_blank", rel: "noopener", onclick: () => note("öppnade manual", { manual: m.id }) }, text)
+        : h("button", { className: "row full", onclick: () => editManual(m) }, text),
+      h("button", { className: "side", "aria-label": `Ändra ”${m.title}”`, onclick: () => editManual(m) }, m.file_path ? "Ändra" : "Lägg till"));
+  };
+  const section = (title, st, cls = "") => {
+    const l = list.filter(m => m.status === st);
+    return l.length ? h("section", { className: `group ${cls}` }, h("h2", {}, title, h("span", {}, String(l.length))), h("ul", { className: "list" }, l.map(row))) : "";
+  };
+  return [section("Saknas", "saknas", "late"), section("Utdaterade", "utdaterad"), section("Finns", "finns")];
+}
+function voices() {
+  if (!S.voice?.length) return "";
+  sign("voice", S.voice.map(v => v.audio_path));
+  return h("section", { className: "group" }, h("h2", {}, "Röstmeddelanden", h("span", {}, "tolkas vid nästa synk")), h("ul", { className: "list" }, S.voice.map(v => h("li", { className: "voice" },
+    h("span", { className: "dim small" }, `${nameOf(v.user_id)} · ${new Date(v.created_at).toLocaleString("sv-SE", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`),
+    S.urls[v.audio_path]?.url && h("audio", { controls: true, preload: "metadata", src: S.urls[v.audio_path].url }),
+    h("button", { className: "side", onclick: e => confirm("Ta bort röstmeddelandet?") && act("ta bort röstmeddelande", { voice: v.id }, async () => {
+      check(await sb.storage.from("voice").remove([v.audio_path]));
+      check(await sb.from("voice").delete().eq("id", v.id));
+    }, e.currentTarget) }, "Ta bort")))));
+}
 function history() {
   const rows = S.entries.map(e => [e, S.tasks.find(t => t.id === e.task_id)]).filter(([e, t]) => e.kind === "done" && t
     && (!S.cat || t.category === S.cat) && (!S.who || nameOf(e.user_id) === S.who));
@@ -461,14 +608,14 @@ function render() {
   const y = scrollY;
   app.replaceChildren(
     h("main", { className: "page" },
-      h("div", { className: "top" }, h("h1", {}, S.view === "todo" ? "Att göra" : "Klart"),
+      h("div", { className: "top" }, h("h1", {}, TITLES[S.view]),
         h("button", { className: "link", onclick: () => confirm("Logga ut?") && sb.auth.signOut() }, me())),
       S.failed && h("p", { className: "err" }, "Kunde inte uppdatera. Listan kan vara gammal."),
-      h("div", { className: "filters" },
+      S.view !== "manuals" && h("div", { className: "filters" },
         h("select", { "aria-label": "Person", onchange: e => { S.who = e.target.value; render(); } }, options(S.who, [["", "Alla"], ...S.members.map(m => [m.name, m.name])])),
         h("select", { "aria-label": "Kategori", onchange: e => { S.cat = e.target.value; render(); } }, options(S.cat, [["", "Alla kategorier"], ...categories().map(c => [c, c])]))),
-      S.view === "todo" ? todo() : history()),
-    h("nav", { className: "bar" }, h("div", {}, tab("todo", "Att göra"), h("button", { className: "btn main", onclick: () => edit() }, "Ny"), tab("done", "Klart"), h("button", { className: "tab", onclick: feedback }, "Feedback"))));
+      S.view === "manuals" ? manuals() : S.view === "todo" ? [voices(), ...todo()] : history()),
+    h("nav", { className: "bar" }, h("div", {}, tab("todo", "Att göra"), tab("done", "Klart"), h("button", { className: "btn main", onclick: () => S.view === "manuals" ? editManual() : edit() }, "Ny"), S.manuals && tab("manuals", "Manualer"), h("button", { className: "tab", onclick: feedback }, "Feedback"))));
   scrollTo(0, y);
 }
 
@@ -495,7 +642,7 @@ else {
     if (user?.id === S.user?.id && S.booted) return;
     S.booted = true; S.user = user;
     if (!user) {
-      Object.assign(S, { members: [], tasks: [], entries: [], loaded: false, sig: "", who: "", cat: "" });
+      Object.assign(S, { members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", loaded: false, sig: "", who: "", cat: "" });
       trail.length = 0;
       hideToast();
       for (const s of [...sheets]) s.close();

@@ -7,7 +7,7 @@ is() { n=$((n+1)); if [[ "$2" =~ $3 ]]; then echo "OK  $1"; else f=$((f+1)); ech
 G=$(tok g@test); A=$(tok a@test); X=$(tok x@test); U=00000000-0000-0000-0000-00000000000
 sel='select=id,due,done_on,rev,start_on'
 is "medlem skapar" "$(rq $G POST "tasks?$sel" '{"id":"t1","title":"T","every":1,"unit":"month","due":"2026-01-10"}')" '\|201$'
-for t in tasks members entries events feedback; do
+for t in tasks members entries events feedback manuals voice; do
   is "anonym läser $t" "$(rq '' GET $t)" '\|401$'
   is "utomstående läser $t" "$(rq $X GET "$t?select=$([ $t = members ] && echo name || echo id)")" '^\[\]\|200$|\|403$'
 done
@@ -32,5 +32,13 @@ rq $G PATCH "tasks?id=eq.t2&$sel" '{"due":"2025-11-15"}' >/dev/null
 rq $G POST rpc/complete_task '{"p_id":"t2","p_rev":2,"p_on":"2025-11-10"}' >/dev/null
 is "fast datum överlever uppskjutning" "$(rq $G GET "tasks?id=eq.t2&$sel")" '"due":"2026-10-01"'
 is "framtida datum" "$(rq $G POST rpc/complete_task '{"p_id":"t2","p_rev":3,"p_on":"2099-01-01"}')" '\|400$'
+is "medlem lägger till manual" "$(rq $G POST 'manuals?select=id' '{"id":"m1","title":"Ugn"}')" '\|201$'
+is "medlem ändrar base på manual" "$(rq $G PATCH 'manuals?id=eq.m1&select=id' '{"base":{}}')" '\|403$'
+is "utomstående lägger till manual" "$(rq $X POST 'manuals?select=id' '{"id":"m2","title":"x"}')" '\|403$'
+is "utomstående ändrar manual" "$(rq $X PATCH 'manuals?id=eq.m1&select=id' '{"title":"x"}')" '^\[\]\|200$'
+is "medlem talar in" "$(rq $G POST 'voice?select=id' "{\"audio_path\":\"a.webm\",\"user_id\":\"${U}1\"}")" '\|201$'
+is "i annans namn" "$(rq $G POST 'voice?select=id' "{\"audio_path\":\"b.webm\",\"user_id\":\"${U}2\"}")" '\|403$'
+is "utomstående raderar röst" "$(rq $X DELETE 'voice?audio_path=eq.a.webm&select=id')" '^\[\]\|200$'
+is "medlem raderar röst" "$(rq $A DELETE 'voice?audio_path=eq.a.webm&select=id')" '"id".*\|200$'
 is "ping anonymt" "$(rq '' POST rpc/ping '{}')" '^1\|200$'
 echo "$((n-f)) av $n"; [ $f = 0 ]

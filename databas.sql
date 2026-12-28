@@ -72,6 +72,31 @@ create table if not exists public.feedback (
   created_at timestamptz not null default now()
 );
 
+-- Manualer. Filerna ligger i den privata lagringen "manuals".
+create table if not exists public.manuals (
+  id         text primary key check (id ~ '^[a-z0-9][a-z0-9-]{0,79}$'),
+  title      text not null check (length(trim(title)) between 1 and 200),
+  model      text not null default '' check (length(model) <= 200),
+  status     text not null default 'saknas' check (status in ('finns', 'saknas', 'utdaterad')),
+  note       text not null default '' check (length(note) <= 5000),
+  file_path  text,
+  file_size  bigint,
+  deleted    boolean not null default false,
+  rev        int not null default 1,
+  base       jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Röstmeddelanden som väntar på att tolkas vid nästa synk.
+create table if not exists public.voice (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid references public.members (user_id) on delete set null,
+  audio_path text not null unique,
+  seconds    int not null default 0,
+  created_at timestamptz not null default now()
+);
+
 create or replace function public.is_member() returns boolean
 language sql stable security definer set search_path = '' as $$
   select exists (select 1 from public.members where user_id = (select auth.uid()));
@@ -105,6 +130,13 @@ create trigger log after insert or update on public.tasks
   for each row execute function public.log_event();
 drop trigger if exists log on public.entries;
 create trigger log after insert or update on public.entries
+  for each row execute function public.log_event();
+
+drop trigger if exists touch on public.manuals;
+create trigger touch before update on public.manuals
+  for each row execute function public.touch_task();
+drop trigger if exists log on public.manuals;
+create trigger log after insert or update on public.manuals
   for each row execute function public.log_event();
 
 -- Bocka av. p_rev skyddar mot att ni båda bockar av samma sak samtidigt.
@@ -174,9 +206,11 @@ alter table public.tasks   enable row level security;
 alter table public.entries enable row level security;
 alter table public.events  enable row level security;
 alter table public.feedback enable row level security;
+alter table public.manuals enable row level security;
+alter table public.voice   enable row level security;
 
-revoke all on public.members, public.tasks, public.entries, public.events, public.feedback from anon, authenticated;
-grant all on public.members, public.tasks, public.entries, public.events, public.feedback to service_role;
+revoke all on public.members, public.tasks, public.entries, public.events, public.feedback, public.manuals, public.voice from anon, authenticated;
+grant all on public.members, public.tasks, public.entries, public.events, public.feedback, public.manuals, public.voice to service_role;
 grant select on public.members, public.entries to authenticated;
 grant select on public.tasks to authenticated;
 grant insert (id, title, category, assignee, notes, every, unit, anchor, due, start_on) on public.tasks to authenticated;
@@ -185,6 +219,12 @@ grant insert (id, task_id, kind, body, on_date, photo_path, user_id) on public.e
 grant update (deleted) on public.entries to authenticated;
 grant select on public.feedback to authenticated;
 grant insert (id, body, context, photo_path, user_id) on public.feedback to authenticated;
+
+grant select on public.manuals to authenticated;
+grant insert (id, title, model, status, note, file_path, file_size) on public.manuals to authenticated;
+grant update (title, model, status, note, file_path, file_size, deleted) on public.manuals to authenticated;
+grant select, delete on public.voice to authenticated;
+grant insert (id, audio_path, seconds, user_id) on public.voice to authenticated;
 
 drop policy if exists read on public.members;
 create policy read on public.members for select to authenticated using ((select public.is_member()));
@@ -212,6 +252,21 @@ drop policy if exists add on public.feedback;
 create policy add on public.feedback for insert to authenticated
   with check ((select public.is_member()) and user_id = (select auth.uid()));
 
+drop policy if exists read on public.manuals;
+create policy read on public.manuals for select to authenticated using ((select public.is_member()));
+drop policy if exists add on public.manuals;
+create policy add on public.manuals for insert to authenticated with check ((select public.is_member()));
+drop policy if exists edit on public.manuals;
+create policy edit on public.manuals for update to authenticated
+  using ((select public.is_member())) with check ((select public.is_member()));
+drop policy if exists read on public.voice;
+create policy read on public.voice for select to authenticated using ((select public.is_member()));
+drop policy if exists add on public.voice;
+create policy add on public.voice for insert to authenticated
+  with check ((select public.is_member()) and user_id = (select auth.uid()));
+drop policy if exists remove on public.voice;
+create policy remove on public.voice for delete to authenticated using ((select public.is_member()));
+
 revoke execute on all functions in schema public from public, anon;
 grant execute on function public.is_member(), public.complete_task(text, int, date, text), public.undo_done(uuid) to authenticated;
 
@@ -220,14 +275,19 @@ create or replace function public.ping() returns int language sql set search_pat
 revoke execute on function public.ping() from public;
 grant execute on function public.ping() to anon, authenticated;
 
--- Foton: privat lagring, bara JPEG upp till 3 MB.
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('photos', 'photos', false, 3145728, array['image/jpeg'])
+-- Privat fillagring: foton (3 MB), manualer (50 MB) och röstmeddelanden (10 MB).
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types) values
+  ('photos', 'photos', false, 3145728, array['image/jpeg']),
+  ('manuals', 'manuals', false, 52428800, array['application/pdf']),
+  ('voice', 'voice', false, 10485760, array['audio/mp4', 'audio/webm'])
 on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit,
   allowed_mime_types = excluded.allowed_mime_types;
 drop policy if exists huslistan_read on storage.objects;
 create policy huslistan_read on storage.objects for select to authenticated
-  using (bucket_id = 'photos' and (select public.is_member()));
+  using (bucket_id in ('photos', 'manuals', 'voice') and (select public.is_member()));
 drop policy if exists huslistan_add on storage.objects;
 create policy huslistan_add on storage.objects for insert to authenticated
-  with check (bucket_id = 'photos' and (select public.is_member()));
+  with check (bucket_id in ('photos', 'manuals', 'voice') and (select public.is_member()));
+drop policy if exists huslistan_remove on storage.objects;
+create policy huslistan_remove on storage.objects for delete to authenticated
+  using (bucket_id = 'voice' and (select public.is_member()));

@@ -26,16 +26,25 @@ http.createServer(async (q, r) => {
     r.writeHead(x.status, { "content-type": x.headers.get("content-type") || "application/json" }); return r.end(Buffer.from(await x.arrayBuffer()));
   }
   let m;
-  if ((m = u.pathname.match(/^\/storage\/v1\/object\/sign\/photos\/(.+)/))) {
-    if (q.method === "POST") return files.has(m[1]) ? json(200, { signedURL: `/object/sign/photos/${m[1]}?token=t` }) : json(400, {});
-    r.writeHead(200, { "content-type": "image/jpeg" }); return r.end(files.get(m[1]));
+  const ct = f => f.endsWith(".pdf") ? "application/pdf" : f.endsWith(".webm") ? "audio/webm" : f.endsWith(".m4a") ? "audio/mp4" : "image/jpeg";
+  const send = k => { r.writeHead(200, { "content-type": ct(k) }); r.end(files.get(k)); };
+  if ((m = u.pathname.match(/^\/storage\/v1\/object\/list\/(\w+)$/))) return json(200, [...files.keys()].filter(k => k.startsWith(m[1] + "/") && k.split("/").length === 2).map(k => ({ name: k.split("/")[1] })));
+  if ((m = u.pathname.match(/^\/storage\/v1\/object\/sign\/(\w+)$/))) return json(200, JSON.parse(data).paths.map(p => files.has(m[1] + "/" + p) ? { path: p, error: null, signedURL: `/object/sign/${m[1]}/${p}?token=t` } : { path: p, error: "saknas", signedURL: null }));
+  if ((m = u.pathname.match(/^\/storage\/v1\/object\/sign\/(.+)/))) {
+    if (q.method === "POST") return files.has(m[1]) ? json(200, { signedURL: `/object/sign/${m[1]}?token=t` }) : json(400, {});
+    return send(m[1]);
   }
-  if ((m = u.pathname.match(/^\/storage\/v1\/object\/photos\/(.+)/))) {
-    if (q.method === "POST") { const f = await new Response(data, { headers: { "content-type": q.headers["content-type"] } }).formData(); const file = [...f.values()].find(v => typeof v !== "string"); files.set(m[1], Buffer.from(await file.arrayBuffer())); return json(200, { Key: m[1], Id: "x" }); }
+  if (q.method === "DELETE" && (m = u.pathname.match(/^\/storage\/v1\/object\/(\w+)$/))) { for (const p of JSON.parse(data).prefixes) files.delete(m[1] + "/" + p); return json(200, []); }
+  if ((m = u.pathname.match(/^\/storage\/v1\/object\/(.+)/))) {
+    if (q.method === "POST") {
+      const t = q.headers["content-type"] || "";
+      if (t.startsWith("multipart/")) { const f = await new Response(data, { headers: { "content-type": t } }).formData(); files.set(m[1], Buffer.from(await [...f.values()].find(v => typeof v !== "string").arrayBuffer())); }
+      else files.set(m[1], data);
+      return json(200, { Key: m[1], Id: "x" });
+    }
     if (!service) return json(400, {});
     if (q.method === "DELETE") { files.delete(m[1]); return json(200, {}); }
-    if (!files.has(m[1])) return json(404, {});
-    r.writeHead(200, { "content-type": "image/jpeg" }); return r.end(files.get(m[1]));
+    return files.has(m[1]) ? send(m[1]) : json(404, {});
   }
   if (u.pathname === "/config.js") { r.writeHead(200, { "content-type": "text/javascript" }); return r.end(`window.CONFIG={url:"http://localhost:${PORT}",key:"sb_publishable_test"}`); }
   const f = path.join(root, u.pathname === "/" ? "index.html" : u.pathname);
