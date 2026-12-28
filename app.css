@@ -40,6 +40,10 @@ section.group { margin-top: 26px; }
 .tick { flex: none; width: 54px; border: 0; background: none; display: grid; place-items: center; }
 .tick::before { content: ""; width: 24px; height: 24px; border: 2px solid var(--dim); border-radius: 50%; }
 .tick:disabled::before { background: var(--accent); border-color: var(--accent); }
+.later { flex: none; width: 52px; border: 0; background: none; display: grid; place-items: center; color: var(--dim); }
+.later svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.choices { display: grid; gap: 8px; }
+.choices .btn { display: flex; justify-content: space-between; align-items: center; min-height: 52px; text-align: left; }
 .row { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 12px 14px 12px 0; }
 .row.full { padding-left: 14px; }
 .row strong { display: block; font-weight: 550; }

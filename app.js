@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "1";
+const VERSION = "2";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
@@ -143,14 +143,15 @@ async function complete(t, on, text, button) {
     check(await sb.rpc("complete_task", { p_id: t.id, p_rev: t.rev, p_on: on, p_note: text || "" })), button);
   if (!id) return false;
   const now = S.tasks.find(x => x.id === t.id);
-  toast(now?.due && now.every ? `Klart. Nästa gång ${fmt(now.due)}.` : "Klart.", "Ångra", () => undo(id));
+  toast(now?.due && now.every ? `Klart. Nästa gång ${fmt(now.due)}` : "Klart.", "Ångra", () => undo(id));
   return true;
 }
 const undo = (id, button) => act("ångra", { entry: id }, async () => { check(await sb.rpc("undo_done", { p_entry: id })); }, button);
-async function postpone(t, due, button) {
+async function postpone(t, due, button, sheetToClose) {
   const before = t.due;
   if (!await act("skjut upp", { task: t.id, due }, () => update(t, { due }), button)) return;
-  toast(`Flyttad till ${fmt(due)}.`, "Ångra", () => {
+  sheetToClose.close();
+  toast(`Flyttad till ${fmt(due)}`, "Ångra", () => {
     const now = S.tasks.find(x => x.id === t.id);
     if (now) act("ångra uppskjutning", { task: t.id }, () => update(now, { due: before }));
   });
@@ -305,6 +306,37 @@ function edit(t) {
   if (!t) f.title.focus();
 }
 
+function snoozeOptions(t) {
+  const now = today(), from = t.due && t.due > now ? t.due : now;
+  const saturday = shift(now, (6 - parse(now).getDay() + 7) % 7 || 7, "day");
+  const list = [["Imorgon", shift(now, 1, "day")], ["Till helgen", saturday], ["1 vecka", shift(from, 1, "week")], ["1 månad", shift(from, 1, "month")]];
+  // Visa bara det som verkligen flyttar fram uppgiften, och inget datum två gånger.
+  return list.filter(([label, d]) => d > from && !(label === "Till helgen" && list.some(x => x[0] !== label && x[1] === d)));
+}
+function snooze(id) {
+  const t = S.tasks.find(x => x.id === id);
+  if (!t) return;
+  const s = sheet("Skjut upp", { task: id });
+  const pick = h("input", { type: "date", min: shift(today(), 1, "day"), "aria-label": "Välj datum" });
+  const move = (due, button) => {
+    const cur = S.tasks.find(x => x.id === id);
+    if (cur) postpone(cur, due, button, s); else s.close();
+  };
+  s.body.append(h("div", {}, h("h2", {}, "Skjut upp"), h("p", { className: "dim" }, t.title)),
+    h("div", { className: "choices" }, snoozeOptions(t).map(([label, due]) =>
+      h("button", { className: "btn", onclick: e => move(due, e.currentTarget) }, h("span", {}, label),
+        h("span", { className: "dim small" }, parse(due).toLocaleDateString("sv-SE", { weekday: "short", day: "numeric", month: "short" }))))),
+    h("div", { className: "two" }, pick,
+      h("button", { className: "btn", onclick: e => pick.value ? move(pick.value, e.currentTarget) : pick.focus() }, "Flytta till datum")));
+}
+function clock() {
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7.5V12l3 2");
+  svg.append(path);
+  return svg;
+}
+
 function detail(id) {
   const s = sheet("Uppgift", { task: id });
   const top = h("div", { className: "form" }), log = h("ul", { className: "log" });
@@ -335,26 +367,19 @@ function detail(id) {
     if (ok) { text.value = ""; toast("Fotot är sparat."); }
   } });
   const addPhoto = h("button", { className: "btn grow", onclick: () => file.click() }, "Lägg till foto");
-  const pick = h("input", { type: "date", min: today(), "aria-label": "Flytta till datum" });
-  const move = (n, unit, label) => h("button", { className: "btn", onclick: e => {
-    const t = cur(), from = t.due && t.due > today() ? t.due : today();
-    postpone(t, shift(from, n, unit), e.target);
-  } }, label);
-  const later = h("div", { className: "form" }, h("h3", {}, "Skjut upp"),
-    h("div", { className: "wrap" }, move(1, "day", "1 dag"), move(1, "week", "1 vecka"), move(1, "month", "1 månad")),
-    h("div", { className: "two" }, pick, h("button", { className: "btn", onclick: e => pick.value ? postpone(cur(), pick.value, e.target) : pick.focus() }, "Flytta till datum")));
   const report = h("div", { className: "form" }, field("Anteckning (valfri)", text), field("Datum", on),
     h("div", { className: "wrap" }, done), h("div", { className: "wrap" }, addNote, addPhoto), file);
   let shown = "";
   s.refresh = () => {
     const t = cur();
     if (!t) { s.close(); return; }
-    done.hidden = later.hidden = !!t.done_on;
+    done.hidden = !!t.done_on;
     const bits = [t.category, t.assignee || "Vem som helst", repeatText(t)].filter(Boolean).join(" · ");
     top.replaceChildren(h("h2", {}, t.title), h("p", { className: "dim" }, bits),
-      t.done_on ? h("p", {}, `Klar ${fmt(t.done_on)}`) : t.due ? h("p", { className: t.due < today() ? "err" : "" }, `Ska göras ${fmt(t.due)} (${dueText(t)})`) : "",
+      t.done_on ? h("p", {}, `Klar ${fmt(t.done_on)}`) : t.due ? h("p", { className: t.due < today() ? "err" : "" }, `Ska göras ${fmt(t.due)}${dueText(t) === fmt(t.due) ? "" : ` (${dueText(t)})`}`) : "",
       t.notes ? h("p", { className: "notes" }, t.notes) : "",
-      h("div", { className: "wrap" }, h("button", { className: "btn", onclick: () => edit(cur()) }, "Ändra"),
+      h("div", { className: "wrap" }, !t.done_on && h("button", { className: "btn", onclick: () => snooze(id) }, "Skjut upp"),
+        h("button", { className: "btn", onclick: () => edit(cur()) }, "Ändra"),
         t.done_on && h("button", { className: "btn", onclick: e => {
           const last = S.entries.find(x => x.task_id === id && x.kind === "done");
           last ? undo(last.id, e.target) : act("öppna igen", { task: id }, () => update(cur(), { done_on: null }), e.target);
@@ -372,7 +397,7 @@ function detail(id) {
             check(await sb.from("entries").update({ deleted: true }).eq("id", e.id));
           }, ev.target) }, e.kind === "done" ? "Ångra" : "Ta bort"))) : [h("li", { className: "dim" }, "Inget än.")]));
   };
-  s.body.append(top, report, later, h("h3", {}, "Historik"), log);
+  s.body.append(top, report, h("h3", {}, "Historik"), log);
   s.refresh();
 }
 
@@ -386,7 +411,8 @@ function taskRow(t) {
   return h("li", {},
     h("button", { className: "tick", "aria-label": `Markera ”${t.title}” som klar`, onclick: e => complete(t, today(), "", e.currentTarget) }),
     h("button", { className: "row", onclick: () => detail(t.id) }, h("strong", {}, t.title),
-      h("span", { className: "dim small" }, t.due && h("span", { className: late ? "late" : "" }, dueText(t)), t.due && " · ", meta)));
+      h("span", { className: "dim small" }, t.due && h("span", { className: late ? "late" : "" }, dueText(t)), t.due && " · ", meta)),
+    h("button", { className: "later", "aria-label": `Skjut upp ”${t.title}”`, onclick: () => snooze(t.id) }, clock()));
 }
 function group(title, list, cls = "") {
   return list.length ? h("section", { className: `group ${cls}` }, h("h2", {}, title, h("span", {}, String(list.length))), h("ul", { className: "list" }, list.map(taskRow))) : "";
