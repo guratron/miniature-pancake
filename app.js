@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "7";
+const VERSION = "8";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
@@ -542,7 +542,13 @@ function detail(id) {
     shown = key;
     // Foton med en text som börjar "Ur manualen" är instruktioner och ligger överst i stället för i historiken.
     const isGuide = e => e.kind === "photo" && /^ur manualen/i.test(e.body);
-    guide.replaceChildren(...mine.filter(isGuide).map(e => h("figure", {}, photo(e.photo_path, e.body), h("figcaption", { className: "dim small" }, `${e.body}. Tryck för att förstora.`))));
+    guide.replaceChildren(...mine.filter(isGuide).map(e => {
+      const pic = photo(e.photo_path, e.body), img = pic.firstChild;
+      const more = h("button", { className: "btn", type: "button", hidden: true, onclick: () => { more.textContent = pic.classList.toggle("cut") ? "Visa hela" : "Visa mindre"; } }, "Visa hela");
+      // Långa utdrag visas som en förhandsvisning, annars hamnar "Markera som klar" långt ner.
+      img.addEventListener("load", () => { if (img.offsetHeight > 320) { pic.classList.add("cut"); more.hidden = false; } }, { once: true });
+      return h("figure", {}, h("figcaption", { className: "dim small" }, e.body), pic, more);
+    }));
     const past = mine.filter(e => !isGuide(e));
     log.replaceChildren(...(past.length ? past.map(e => h("li", {},
       h("span", { className: "dim small" }, `${{ done: "Klart", note: "Anteckning", photo: "Foto" }[e.kind]} · ${fmt(e.on_date)} · ${nameOf(e.user_id)}`),
