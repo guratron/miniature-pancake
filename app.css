@@ -30,9 +30,17 @@ button { cursor: pointer; touch-action: manipulation; }
 .btn:disabled { opacity: .55; cursor: default; }
 .link { border: 0; background: none; padding: 10px 0; color: var(--accent); min-height: 44px; }
 
-section.group { margin-top: 26px; }
+.group { margin-top: 26px; }
 .group > h2 { font-size: 17px; margin: 0 0 8px; display: flex; gap: 8px; align-items: baseline; }
 .group > h2 span { color: var(--dim); font-weight: 400; font-size: 15px; }
+summary { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 14px; background: var(--card); border-radius: 14px; cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; width: 9px; height: 9px; border: solid var(--dim); border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); }
+details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
+summary h2 { font-size: 17px; display: flex; gap: 8px; align-items: baseline; }
+summary h2 span { color: var(--dim); font-weight: 400; font-size: 15px; }
+details[open] > summary { margin-bottom: 8px; }
+details.group + details.group { margin-top: 10px; }
 .group.late > h2 { color: var(--late); }
 .list { list-style: none; margin: 0; padding: 0; background: var(--card); border-radius: 14px; }
 .list li { display: flex; align-items: stretch; }

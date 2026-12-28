@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "4";
+const VERSION = "5";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
@@ -550,21 +550,27 @@ function taskRow(t) {
 function group(title, list, cls = "") {
   return list.length ? h("section", { className: `group ${cls}` }, h("h2", {}, title, h("span", {}, String(list.length))), h("ul", { className: "list" }, list.map(taskRow))) : "";
 }
+// Hopfälld grupp för sådant som inte ska göras än. Telefonen minns om den är öppen.
+function folded(title, key, list) {
+  if (!list.length) return "";
+  const d = h("details", { className: "group", open: localStorage.getItem(key) === "1" },
+    h("summary", {}, h("h2", {}, title, h("span", {}, String(list.length)))), h("ul", { className: "list" }, list.map(taskRow)));
+  d.addEventListener("toggle", () => localStorage.setItem(key, d.open ? "1" : "0"));
+  return d;
+}
 function todo() {
   const open = S.tasks.filter(t => !t.done_on && visible(t))
     .sort((a, b) => (a.due || "9").localeCompare(b.due || "9") || a.title.localeCompare(b.title, "sv"));
   if (!open.length) return [h("p", { className: "empty" }, S.tasks.length && (S.who || S.cat) ? "Inget att göra med det här filtret." : "Inget att göra. Lägg till något med knappen Ny.")];
   const now = today();
-  const sunday = shift(now, (7 - parse(now).getDay()) % 7, "day"), month = shift(now, 1, "month");
+  const sunday = shift(now, (7 - parse(now).getDay()) % 7, "day");
   const pick = f => open.filter(f);
   return [
     group("Försenat", pick(t => t.due && t.due < now), "late"),
     group("Denna vecka", pick(t => t.due >= now && t.due <= sunday)),
-    // Det som upprepas ligger för sig, så att det inte blandas med sådant som skjutits upp.
-    group("Kommande månad", pick(t => !t.every && t.due > sunday && t.due <= month)),
-    group("Senare", pick(t => !t.every && t.due > sunday && t.due > month)),
-    group("Återkommande", pick(t => t.every && t.due > sunday)),
-    group("Utan datum", pick(t => !t.due)),
+    group("När som helst", pick(t => !t.due)),
+    folded("Framskjutet", "visa-framskjutet", pick(t => !t.every && t.due > sunday)),
+    folded("Återkommande", "visa-aterkommande", pick(t => t.every && t.due > sunday)),
   ];
 }
 function manuals() {
