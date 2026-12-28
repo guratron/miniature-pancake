@@ -1,6 +1,14 @@
 "use strict";
-const VERSION = "8";
-const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
+const VERSION = "9";
+// Platserna i huset, per plan, med ikon. Sparas i kolumnen category.
+const PLACES = {
+  "Källarplan": { "Pannrum": "heat", "Bastu": "steam", "Dusch": "shower", "Toalett och tvätt": "machine", "Hobbyrum": "star", "Hall, källarplan": "hanger" },
+  "Markplan": { "Entré": "door", "Hall, markplan": "hanger", "Kök": "pot", "Vardagsrum": "sofa" },
+  "Övre plan": { "Hall, övre plan": "hanger", "Badrum": "tub", "Lilla sovrummet": "bed", "Stora sovrummet": "bed", "Vind": "attic" },
+  "Utomhus": { "Framsida": "fence", "Baksida": "tree", "Tak": "roof" },
+  "Allmänt": { "Hela huset": "house", "Ärenden": "paper" },
+};
+const ALL_PLACES = Object.assign({}, ...Object.values(PLACES));
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
 const app = document.getElementById("app");
@@ -293,7 +301,7 @@ function edit(t) {
   const s = sheet(t ? "Ändra uppgift" : "Ny uppgift", t ? { task: t.id } : {});
   const f = {
     title: h("input", { value: t?.title || "", required: true, maxLength: 200, autocomplete: "off" }),
-    category: h("select", {}, options(t?.category || "Övrigt", categories().map(c => [c, c]))),
+    category: h("select", {}, placeOptions(t?.category || "Hela huset")),
     assignee: h("select", {}, options(t?.assignee || "", [["", "Vem som helst"], ...S.members.map(m => [m.name, m.name])])),
     repeat: h("select", { onchange: sync }, options(t?.every ? t.anchor : "", [["", "Nej, en gång"], ["done", "Ja, räknat från när det gjordes"], ["fixed", "Ja, på fasta datum"]])),
     every: h("input", { type: "number", inputMode: "numeric", min: 1, max: 120, step: 1, value: t?.every || 1 }),
@@ -332,7 +340,7 @@ function edit(t) {
       if (ok) { s.close(); toast(t ? "Ändringen är sparad." : "Uppgiften är tillagd."); }
     } },
       field("Vad ska göras?", f.title),
-      h("div", { className: "two" }, field("Kategori", f.category), field("Ansvarig", f.assignee)),
+      h("div", { className: "two" }, field("Plats", f.category), field("Ansvarig", f.assignee)),
       field("Upprepas?", f.repeat), interval, dueLabel, field("Beskrivning", f.notes), save),
     t && h("button", { className: "btn danger", type: "button", onclick: async e => {
       if (!confirm(`Ta bort ”${t.title}”?`)) return;
@@ -474,8 +482,19 @@ const ICONS = {
   house: "M3 11.5 12 4l9 7.5M6 9.5V20h12V9.5M10 20v-5h4v5",
   tub: "M3 12h18v2.5a4.5 4.5 0 0 1-4.5 4.5h-9A4.5 4.5 0 0 1 3 14.5zM6 12V6a2.5 2.5 0 0 1 5 0M7 19v2M17 19v2",
   heat: "M14 14.2V5a2 2 0 1 0-4 0v9.2a4 4 0 1 0 4 0M12 9v8",
-  bug: "M8 10a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0zM12 11v8M8 13H4M20 13h-4M8.5 9l-3-2.5M15.5 9l3-2.5M8.5 17l-3 2.5M15.5 17l3 2.5",
-  broom: "M12 3v8M8 11h8l1.5 9h-11zM10 20v-4M14 20v-4",
+  steam: "M7 4c-2 3 2 5 0 8M12 4c-2 3 2 5 0 8M17 4c-2 3 2 5 0 8M4 16h16M4 20h16",
+  shower: "M5 21V7a4 4 0 0 1 8 0M9 9.5h8M9 7h8v2.5H9zM10 13v1.5M13 13v1.5M16 13v1.5M10 17.5V19M13 17.5V19M16 17.5V19",
+  star: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9-5.3-2.9-5.3 2.9 1.1-5.9-4.3-4.1 5.9-.8z",
+  hanger: "M10 6.5a2 2 0 1 1 2.6 1.9c-.4.1-.6.4-.6.8V10l9 6.5c.6.5.3 1.5-.5 1.5h-17c-.8 0-1.1-1-.5-1.5L12 10",
+  door: "M6 21V3h12v18M3.5 21h17M14.5 12h.01",
+  pot: "M5 10h14v7a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM2.5 10h19M9 6.5V4M12 6.5V4M15 6.5V4",
+  sofa: "M5 11V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v3M3 13a2 2 0 0 1 4 0v2h10v-2a2 2 0 0 1 4 0v5H3zM6 18v2M18 18v2",
+  bed: "M3 20v-7h18v7M3 17h18M5 13V6h14v7M8 13v-2.5h8V13",
+  attic: "M2.5 14 12 5l9.5 9M8 19v-6h8v6zM12 13v6",
+  fence: "M4 21V8l2-2.5L8 8v13zM10 21V8l2-2.5L14 8v13zM16 21V8l2-2.5L20 8v13zM2.5 12H4M8 12h2M14 12h2M20 12h1.5M2.5 17H4M8 17h2M14 17h2M20 17h1.5",
+  tree: "M12 21V10M12 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12M12 13l3-2.5",
+  roof: "M2.5 13 12 5l9.5 8M6 17l6-5 6 5M16.5 8.5V5H19v5.5",
+  paper: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
   tool: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z",
 };
 function icon(name) {
@@ -485,9 +504,7 @@ function icon(name) {
   svg.append(path);
   return svg;
 }
-// Kategorier kan komma från synken, så ikonen väljs efter ord i namnet.
-const CATEGORY_ICONS = [[/vitvar/i, "machine"], [/tak|hus/i, "house"], [/bad|källare/i, "tub"], [/värme/i, "heat"], [/djur/i, "bug"], [/städ|tvätt/i, "broom"]];
-const catIcon = c => icon(CATEGORY_ICONS.find(([re]) => re.test(c))?.[1] || "tool");
+const catIcon = c => icon(ALL_PLACES[c] || "tool");
 
 function detail(id) {
   const s = sheet("Uppgift", { task: id });
@@ -564,8 +581,15 @@ function detail(id) {
 }
 
 // ---------- Listor ----------
-const categories = () => [...new Set([...CATEGORIES, ...S.tasks.map(t => t.category)])];
-const visible = t => (!S.who || !t.assignee || t.assignee === S.who) && (!S.cat || t.category === S.cat);
+const PLAN = "plan:";
+// Alla platser under sitt plan. Okända platser hamnar sist, så att inget går att tappa bort.
+function placeOptions(sel, whole) {
+  const extra = [...new Set([...S.tasks.map(t => t.category), sel])].filter(c => c && !c.startsWith(PLAN) && !(c in ALL_PLACES));
+  return [...Object.entries(PLACES).map(([plan, l]) => [plan, Object.keys(l)]), ["Annat", extra]].filter(([, l]) => l.length)
+    .map(([plan, l]) => h("optgroup", { label: plan }, options(sel, [...(whole && PLACES[plan] ? [[PLAN + plan, plan === "Allmänt" ? "Allt allmänt" : plan === "Utomhus" ? "Allt utomhus" : `Hela ${plan.toLowerCase()}`]] : []), ...l.map(c => [c, c])])));
+}
+const inPlace = t => !S.cat || t.category === S.cat || (S.cat.startsWith(PLAN) && t.category in PLACES[S.cat.slice(PLAN.length)]);
+const visible = t => (!S.who || !t.assignee || t.assignee === S.who) && inPlace(t);
 
 function taskRow(t) {
   const late = t.due && t.due < today();
@@ -694,7 +718,7 @@ const section = (title, rows) => h("section", { className: "group" }, h("h2", {}
 
 function history() {
   const rows = S.entries.map(e => [e, S.tasks.find(t => t.id === e.task_id)]).filter(([e, t]) => e.kind === "done" && t
-    && (!S.cat || t.category === S.cat) && (!S.who || nameOf(e.user_id) === S.who));
+    && inPlace(t) && (!S.who || nameOf(e.user_id) === S.who));
   const cur = monthOf(today()), add = (m, n) => monthOf(shift(m + "-01", n, "month"));
   const last = add(cur, 12), end = shift(add(last, 1) + "-01", -1, "day");
   const oldest = rows.length ? monthOf(rows.at(-1)[0].on_date) : cur, limit = add(cur, -12);
@@ -753,7 +777,7 @@ function render() {
       S.failed && h("p", { className: "err" }, "Kunde inte uppdatera. Listan kan vara gammal."),
       S.view !== "manuals" && (!single || S.who || S.cat) && h("div", { className: "filters" },
         h("select", { "aria-label": "Person", onchange: e => { S.who = e.target.value; render(); } }, options(S.who, [["", "Alla"], ...S.members.map(m => [m.name, m.name])])),
-        h("select", { "aria-label": "Kategori", onchange: e => { S.cat = e.target.value; render(); } }, options(S.cat, [["", "Alla kategorier"], ...categories().map(c => [c, c])]))),
+        h("select", { "aria-label": "Plats", onchange: e => { S.cat = e.target.value; render(); } }, options(S.cat, [["", "Alla platser"]]), placeOptions(S.cat, true))),
       S.view === "manuals" ? manuals() : single ? [...card(), voices()] : S.view === "todo" ? [h("button", { className: "btn all", onclick: toggleList }, "Visa en i taget"), voices(), ...todo()] : history()),
     h("nav", { className: "bar" }, h("div", {}, tab("todo", "Att göra", "list"), tab("done", "Klart", "check"), h("button", { className: "btn main", onclick: () => S.view === "manuals" ? editManual() : edit() }, icon("plus"), "Ny"), S.manuals && tab("manuals", "Manualer", "book"), h("button", { className: "tab", onclick: feedback }, icon("chat"), "Feedback"))));
   scrollTo(0, y);
