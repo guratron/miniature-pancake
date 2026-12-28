@@ -630,7 +630,7 @@ function login() {
     const { error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
     btn.disabled = false;
     if (error) err.textContent = error.code === "invalid_credentials" ? "Fel e-post eller lösenord." : "Det gick inte att logga in. Försök igen.";
-  } }, h("h1", {}, "Huslistan"), field("E-post", email), field("Lösenord", pass), err, btn));
+  } }, h("h1", {}, "Gimålistan"), field("E-post", email), field("Lösenord", pass), err, btn));
 }
 
 // ---------- Start ----------

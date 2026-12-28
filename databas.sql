@@ -1,4 +1,4 @@
--- Huslistan: databas, behörigheter och fotolagring.
+-- Gimålistan: databas, behörigheter och fotolagring.
 -- Klistra in hela filen i Supabase → SQL Editor och kör. Går att köra om.
 -- Grundregel: utan inloggning, eller med ett konto som inte finns i members,
 -- går det inte att läsa eller skriva någonting.

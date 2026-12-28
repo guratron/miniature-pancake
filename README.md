@@ -1,4 +1,4 @@
-# Huslistan
+# Gimålistan
 
 En liten webbapp för återkommande och enstaka uppgifter i ett hushåll. Statiska filer utan byggsteg; data, inloggning och foton ligger i Supabase.
 
