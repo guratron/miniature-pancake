@@ -1,11 +1,11 @@
 "use strict";
-const VERSION = "5";
+const VERSION = "6";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
 const app = document.getElementById("app");
 const toastEl = document.getElementById("toast");
-const S = { user: null, members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", who: "", cat: "", loaded: false };
+const S = { user: null, members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", list: false, skipped: {}, card: null, cardAt: 0, month: null, who: "", cat: "", loaded: false };
 const trail = [];   // senaste händelserna, följer med feedback
 const sheets = [];  // öppna dialoger, överst sist
 let sb;
@@ -247,7 +247,7 @@ function feedback() {
   const draft = localStorage.getItem("feedback-utkast") || "";
   // Allt fångas när knappen trycks, innan feedbackrutan ändrar läget.
   const context = {
-    version: VERSION, where, view: S.view, filter: { who: S.who, category: S.cat },
+    version: VERSION, where, view: S.view, list: S.list, card: S.view === "todo" && !S.list ? S.card : null, month: S.month, filter: { who: S.who, category: S.cat },
     sheets: sheets.map(s => ({ name: s.name, ...s.info })),
     task: task ? { ...task } : null,
     unsaved: s0?.values?.() || null,
@@ -462,13 +462,31 @@ function snooze(id) {
     h("div", { className: "two" }, pick,
       h("button", { className: "btn", onclick: e => pick.value ? move(pick.value, e.currentTarget) : pick.focus() }, "Flytta till datum")));
 }
-function clock() {
+const ICONS = {
+  clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7.5V12l3 2",
+  list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+  check: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M8 12.3l2.8 2.8L16 9.5",
+  plus: "M12 5v14M5 12h14",
+  book: "M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13",
+  chat: "M4 5h16v11H10l-4 4v-4H4z",
+  machine: "M5 3h14v18H5zM5 7.5h14M8 5.3h.01M12 10.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7",
+  house: "M3 11.5 12 4l9 7.5M6 9.5V20h12V9.5M10 20v-5h4v5",
+  tub: "M3 12h18v2.5a4.5 4.5 0 0 1-4.5 4.5h-9A4.5 4.5 0 0 1 3 14.5zM6 12V6a2.5 2.5 0 0 1 5 0M7 19v2M17 19v2",
+  heat: "M14 14.2V5a2 2 0 1 0-4 0v9.2a4 4 0 1 0 4 0M12 9v8",
+  bug: "M8 10a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0zM12 11v8M8 13H4M20 13h-4M8.5 9l-3-2.5M15.5 9l3-2.5M8.5 17l-3 2.5M15.5 17l3 2.5",
+  broom: "M12 3v8M8 11h8l1.5 9h-11zM10 20v-4M14 20v-4",
+  tool: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z",
+};
+function icon(name) {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), path = document.createElementNS(ns, "path");
-  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
-  path.setAttribute("d", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7.5V12l3 2");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true"); svg.setAttribute("class", "icon");
+  path.setAttribute("d", ICONS[name]);
   svg.append(path);
   return svg;
 }
+// Kategorier kan komma från synken, så ikonen väljs efter ord i namnet.
+const CATEGORY_ICONS = [[/vitvar/i, "machine"], [/tak|hus/i, "house"], [/bad|källare/i, "tub"], [/värme/i, "heat"], [/djur/i, "bug"], [/städ|tvätt/i, "broom"]];
+const catIcon = c => icon(CATEGORY_ICONS.find(([re]) => re.test(c))?.[1] || "tool");
 
 function detail(id) {
   const s = sheet("Uppgift", { task: id });
@@ -544,8 +562,8 @@ function taskRow(t) {
   return h("li", {},
     h("button", { className: "tick", "aria-label": `Markera ”${t.title}” som klar`, onclick: e => complete(t, today(), "", e.currentTarget) }),
     h("button", { className: "row", onclick: () => detail(t.id) }, h("strong", {}, t.title),
-      h("span", { className: "dim small" }, t.due && h("span", { className: late ? "late" : "" }, dueText(t)), t.due && " · ", meta)),
-    h("button", { className: "later", "aria-label": `Skjut upp ”${t.title}”`, onclick: () => snooze(t.id) }, clock()));
+      h("span", { className: "dim small" }, catIcon(t.category), t.due && h("span", { className: late ? "late" : "" }, dueText(t)), t.due && " · ", meta)),
+    h("button", { className: "later", "aria-label": `Skjut upp ”${t.title}”`, onclick: () => snooze(t.id) }, icon("clock")));
 }
 function group(title, list, cls = "") {
   return list.length ? h("section", { className: `group ${cls}` }, h("h2", {}, title, h("span", {}, String(list.length))), h("ul", { className: "list" }, list.map(taskRow))) : "";
@@ -558,19 +576,56 @@ function folded(title, key, list) {
   d.addEventListener("toggle", () => localStorage.setItem(key, d.open ? "1" : "0"));
   return d;
 }
-function todo() {
-  const open = S.tasks.filter(t => !t.done_on && visible(t))
+function openTasks() {
+  return S.tasks.filter(t => !t.done_on && visible(t))
     .sort((a, b) => (a.due || "9").localeCompare(b.due || "9") || a.title.localeCompare(b.title, "sv"));
+}
+const sunday = () => shift(today(), (7 - parse(today()).getDay()) % 7, "day");
+function toggleList() { S.list = !S.list; note(S.list ? "hela listan" : "en i taget"); render(); scrollTo(0, 0); }
+// En sak i taget: försenat först, sedan denna vecka, sist det utan datum. Överhoppade hamnar längst bak.
+function card() {
+  const open = openTasks(), end = sunday();
+  const now = open.filter(t => !t.due || t.due <= end).sort((a, b) => (S.skipped[a.id] || 0) - (S.skipped[b.id] || 0));
+  const all = h("button", { className: "btn all", onclick: toggleList }, icon("list"), "Visa hela listan");
+  const t = now[0];
+  if (t?.id !== S.card) { S.card = t?.id || null; S.cardAt = Date.now(); }
+  if (!t) {
+    const next = open[0];
+    return [h("section", { className: "card calm" }, icon("check"), h("h2", {}, S.who || S.cat ? "Inget att göra nu med det här filtret" : "Klart för nu"),
+      next && h("p", { className: "dim" }, `Nästa: ${next.title}, ${dueText(next)}.`)), open.length > 0 && all];
+  }
+  const late = t.due && t.due < today();
+  const ready = () => Date.now() - S.cardAt > 500;  // ett dubbeltryck ska inte träffa nästa kort
+  const skip = () => {
+    if (!ready()) return;
+    note("inte nu", { task: t.id });
+    S.skipped[t.id] = Math.max(0, ...Object.values(S.skipped)) + 1;
+    render();
+    app.querySelector(".card .skip")?.focus({ preventScroll: true });
+  };
+  return [h("p", { className: "dim count" }, now.length === 1 ? "1 sak att göra nu" : `${now.length} saker att göra nu`),
+    h("section", { className: "card", "aria-label": "Gör nu" },
+      h("div", { className: "cardtop" }, h("span", { className: "badge" }, catIcon(t.category)),
+        h("span", { className: "dim small" }, t.category, t.due && h("span", { className: `when ${late ? "late" : ""}` }, dueText(t))),
+        h("button", { className: "later", "aria-label": `Skjut upp ”${t.title}”`, onclick: () => snooze(t.id) }, icon("clock"))),
+      h("button", { className: "cardmain", onclick: () => detail(t.id) }, h("strong", {}, t.title),
+        t.notes && h("span", { className: "dim about" }, t.notes),
+        (t.assignee || t.every) && h("span", { className: "dim small" }, [t.assignee, repeatText(t)].filter(Boolean).join(" · "))),
+      h("div", { className: "two" },
+        h("button", { className: "btn main", onclick: e => ready() && complete(t, today(), "", e.currentTarget) }, "Klar"),
+        h("button", { className: "btn skip", disabled: now.length === 1, onclick: skip }, "Inte nu"))),
+    all];
+}
+function todo() {
+  const open = openTasks();
   if (!open.length) return [h("p", { className: "empty" }, S.tasks.length && (S.who || S.cat) ? "Inget att göra med det här filtret." : "Inget att göra. Lägg till något med knappen Ny.")];
-  const now = today();
-  const sunday = shift(now, (7 - parse(now).getDay()) % 7, "day");
+  const now = today(), end = sunday();
   const pick = f => open.filter(f);
   return [
     group("Försenat", pick(t => t.due && t.due < now), "late"),
-    group("Denna vecka", pick(t => t.due >= now && t.due <= sunday)),
-    group("När som helst", pick(t => !t.due)),
-    folded("Framskjutet", "visa-framskjutet", pick(t => !t.every && t.due > sunday)),
-    folded("Återkommande", "visa-aterkommande", pick(t => t.every && t.due > sunday)),
+    group("Att göra nu", pick(t => !t.due || (t.due >= now && t.due <= end))),
+    folded("Framskjutet", "visa-framskjutet", pick(t => !t.every && t.due > end)),
+    folded("Återkommande", "visa-aterkommande", pick(t => t.every && t.due > end)),
   ];
 }
 function manuals() {
@@ -603,18 +658,67 @@ function voices() {
       check(await sb.from("voice").delete().eq("id", v.id));
     }, e.currentTarget) }, "Ta bort")))));
 }
+const monthOf = s => s.slice(0, 7);
+function monthName(m, long) {
+  const l = parse(m + "-01").toLocaleDateString("sv-SE", long ? { month: "long", year: "numeric" } : { month: "short" }).replace(".", "");
+  return long ? l[0].toUpperCase() + l.slice(1) : l.slice(0, 3);
+}
+// Kommande datum för en uppgift, till och med end. Första gången gäller datumet den har nu, sedan intervallet.
+function planned(t, end) {
+  if (!t.due) return [];
+  const first = t.due < today() ? today() : t.due, dates = first <= end ? [first] : [];
+  if (!t.every) return dates;
+  const base = t.anchor === "fixed" ? t.start_on || t.due : first;
+  const [n, unit] = t.unit === "year" ? [t.every * 12, "month"] : [t.every, t.unit];
+  for (let k = 1; k < 2000; k++) {
+    const d = shift(base, n * k, unit);
+    if (d > end) break;
+    if (d > first) dates.push(d);
+  }
+  return dates;
+}
+const doneRow = ([e, t]) => h("li", {}, h("button", { className: "row full", onclick: () => detail(t.id) }, h("strong", {}, t.title),
+  h("span", { className: "dim small" }, catIcon(t.category), [fmt(e.on_date), nameOf(e.user_id), e.body].filter(Boolean).join(" · "))));
+const section = (title, rows) => h("section", { className: "group" }, h("h2", {}, title, h("span", {}, String(rows.length))), h("ul", { className: "list" }, rows));
+
 function history() {
   const rows = S.entries.map(e => [e, S.tasks.find(t => t.id === e.task_id)]).filter(([e, t]) => e.kind === "done" && t
     && (!S.cat || t.category === S.cat) && (!S.who || nameOf(e.user_id) === S.who));
-  if (!rows.length) return [h("p", { className: "empty" }, "Inget avklarat att visa än.")];
-  const months = Map.groupBy ? Map.groupBy(rows, ([e]) => e.on_date.slice(0, 7))
-    : rows.reduce((m, r) => m.set(r[0].on_date.slice(0, 7), [...(m.get(r[0].on_date.slice(0, 7)) || []), r]), new Map());
-  return [...months].map(([m, list]) => {
-    const label = parse(m + "-01").toLocaleDateString("sv-SE", { month: "long", year: "numeric" });
-    return h("section", { className: "group" }, h("h2", {}, label[0].toUpperCase() + label.slice(1)), h("ul", { className: "list" },
-      list.map(([e, t]) => h("li", {}, h("button", { className: "row full", onclick: () => detail(t.id) }, h("strong", {}, t.title),
-        h("span", { className: "dim small" }, [fmt(e.on_date), nameOf(e.user_id), e.body].filter(Boolean).join(" · ")))))));
-  });
+  const cur = monthOf(today()), add = (m, n) => monthOf(shift(m + "-01", n, "month"));
+  const last = add(cur, 12), end = shift(add(last, 1) + "-01", -1, "day");
+  const oldest = rows.length ? monthOf(rows.at(-1)[0].on_date) : cur, limit = add(cur, -12);
+  const months = [];
+  for (let m = oldest < limit ? limit : oldest > cur ? cur : oldest; m <= last; m = add(m, 1)) months.push({ m, done: [], plan: [] });
+  const at = m => months.find(x => x.m === m);
+  for (const r of rows) at(monthOf(r[0].on_date))?.done.push(r);
+  for (const t of S.tasks) if (!t.done_on && visible(t)) for (const d of planned(t, end)) at(monthOf(d)).plan.push([d, t]);
+  const size = x => x.done.length + x.plan.length, max = Math.max(1, ...months.map(size));
+  if (S.month && !at(S.month)) S.month = null;
+
+  const bar = (n, cls) => n > 0 && h("i", { className: cls, style: `height:${Math.max(4, Math.round(n / max * 96))}px` });
+  const chart = h("div", { className: "year" }, months.map(x => h("button", { className: x.m === cur ? "now" : "", "aria-pressed": String(S.month === x.m),
+    "aria-label": `${monthName(x.m, true)}: ${x.done.length} gjorda, ${x.plan.length} planerade`,
+    onclick: () => { S.month = S.month === x.m ? null : x.m; note("månad", { month: S.month }); render(); app.querySelector(`[data-m="${x.m}"]`)?.focus({ preventScroll: true }); }, "data-m": x.m },
+    h("b", {}, S.month === x.m || size(x) === max ? String(size(x)) : ""), bar(x.plan.length, "plan"), bar(x.done.length, "did"),
+    h("span", {}, monthName(x.m)), h("small", {}, x.m.endsWith("-01") ? x.m.slice(0, 4) : ""))));
+  const out = [h("section", { className: "group stats" }, h("div", { className: "key small dim" }, h("span", {}, h("i", { className: "did" }), "Gjort"), h("span", {}, h("i", { className: "plan" }), "Planerat")), chart)];
+  // Bredden finns först när diagrammet ligger på sidan.
+  const x0 = app.querySelector(".year")?.scrollLeft;
+  queueMicrotask(() => { chart.scrollLeft = x0 ?? chart.querySelector(".now").offsetLeft - chart.offsetLeft - 60; });
+
+  if (S.month) {
+    const x = at(S.month);
+    out.push(h("div", { className: "top pick" }, h("h2", {}, monthName(x.m, true)), h("button", { className: "link", onclick: () => { S.month = null; render(); } }, "Visa allt gjort")));
+    if (x.done.length) out.push(section("Gjort", x.done.map(doneRow)));
+    if (x.plan.length) out.push(section("Planerat", x.plan.sort((a, b) => a[0].localeCompare(b[0])).map(([d, t]) => h("li", {}, h("button", { className: "row full", onclick: () => detail(t.id) }, h("strong", {}, t.title),
+      h("span", { className: "dim small" }, catIcon(t.category), [fmt(d), t.assignee, repeatText(t)].filter(Boolean).join(" · ")))))));
+    if (!size(x)) out.push(h("p", { className: "empty" }, "Inget den månaden."));
+    return out;
+  }
+  if (!rows.length) return [...out, h("p", { className: "empty" }, "Inget avklarat att visa än.")];
+  const by = new Map();
+  for (const r of rows) by.set(monthOf(r[0].on_date), [...(by.get(monthOf(r[0].on_date)) || []), r]);
+  return [...out, ...[...by].map(([m, list]) => section(monthName(m, true), list.map(doneRow)))];
 }
 function go(view) { S.view = view; note("vy", { view }); render(); scrollTo(0, 0); }
 
@@ -628,18 +732,19 @@ function render() {
     app.replaceChildren(h("div", { className: "center" }, h("p", {}, "Kontot har inte tillgång till listan."), h("button", { className: "link", onclick: () => sb.auth.signOut() }, "Logga ut")));
     return;
   }
-  const tab = (v, l) => h("button", { className: "tab", "aria-current": S.view === v ? "page" : null, onclick: () => go(v) }, l);
+  const tab = (v, l, i) => h("button", { className: "tab", "aria-current": S.view === v ? "page" : null, onclick: () => go(v) }, icon(i), l);
+  const single = S.view === "todo" && !S.list;
   const y = scrollY;
   app.replaceChildren(
     h("main", { className: "page" },
       h("div", { className: "top" }, h("h1", {}, TITLES[S.view]),
         h("button", { className: "link", onclick: () => confirm("Logga ut?") && sb.auth.signOut() }, me())),
       S.failed && h("p", { className: "err" }, "Kunde inte uppdatera. Listan kan vara gammal."),
-      S.view !== "manuals" && h("div", { className: "filters" },
+      S.view !== "manuals" && (!single || S.who || S.cat) && h("div", { className: "filters" },
         h("select", { "aria-label": "Person", onchange: e => { S.who = e.target.value; render(); } }, options(S.who, [["", "Alla"], ...S.members.map(m => [m.name, m.name])])),
         h("select", { "aria-label": "Kategori", onchange: e => { S.cat = e.target.value; render(); } }, options(S.cat, [["", "Alla kategorier"], ...categories().map(c => [c, c])]))),
-      S.view === "manuals" ? manuals() : S.view === "todo" ? [voices(), ...todo()] : history()),
-    h("nav", { className: "bar" }, h("div", {}, tab("todo", "Att göra"), tab("done", "Klart"), h("button", { className: "btn main", onclick: () => S.view === "manuals" ? editManual() : edit() }, "Ny"), S.manuals && tab("manuals", "Manualer"), h("button", { className: "tab", onclick: feedback }, "Feedback"))));
+      S.view === "manuals" ? manuals() : single ? [...card(), voices()] : S.view === "todo" ? [h("button", { className: "btn all", onclick: toggleList }, "Visa en i taget"), voices(), ...todo()] : history()),
+    h("nav", { className: "bar" }, h("div", {}, tab("todo", "Att göra", "list"), tab("done", "Klart", "check"), h("button", { className: "btn main", onclick: () => S.view === "manuals" ? editManual() : edit() }, icon("plus"), "Ny"), S.manuals && tab("manuals", "Manualer", "book"), h("button", { className: "tab", onclick: feedback }, icon("chat"), "Feedback"))));
   scrollTo(0, y);
 }
 
@@ -666,7 +771,7 @@ else {
     if (user?.id === S.user?.id && S.booted) return;
     S.booted = true; S.user = user;
     if (!user) {
-      Object.assign(S, { members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", loaded: false, sig: "", who: "", cat: "" });
+      Object.assign(S, { members: [], tasks: [], entries: [], manuals: null, voice: null, urls: {}, view: "todo", list: false, skipped: {}, card: null, month: null, loaded: false, sig: "", who: "", cat: "" });
       trail.length = 0;
       hideToast();
       for (const s of [...sheets]) s.close();
