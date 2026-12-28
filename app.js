@@ -1,5 +1,5 @@
 "use strict";
-const VERSION = "6";
+const VERSION = "7";
 const CATEGORIES = ["Vitvaror", "Hus och tak", "Källare och bad", "Värme", "Övrigt"];
 const UNITS = { day: ["dag", "dagar"], week: ["vecka", "veckor"], month: ["månad", "månader"], year: ["år", "år"] };
 
@@ -188,12 +188,13 @@ async function upload(folder, file) {
   check(await sb.storage.from("photos").upload(path, await shrink(file), { contentType: "image/jpeg" }));
   return path;
 }
+// Bilden är en länk till sig själv, så att den går att öppna och förstora.
 function photo(path, alt) {
-  const img = h("img", { alt, loading: "lazy" });
+  const img = h("img", { alt, loading: "lazy" }), a = h("a", { className: "photo", target: "_blank", rel: "noopener" }, img);
   sb.storage.from("photos").createSignedUrl(path, 3600).then(({ data }) => {
-    if (data) img.src = data.signedUrl; else img.alt = "Bilden kunde inte hämtas";
+    if (data) img.src = a.href = data.signedUrl; else img.alt = "Bilden kunde inte hämtas";
   });
-  return img;
+  return a;
 }
 
 async function record() {
@@ -490,7 +491,7 @@ const catIcon = c => icon(CATEGORY_ICONS.find(([re]) => re.test(c))?.[1] || "too
 
 function detail(id) {
   const s = sheet("Uppgift", { task: id });
-  const top = h("div", { className: "form" }), log = h("ul", { className: "log" });
+  const top = h("div", { className: "form" }), guide = h("div", { className: "form guide" }), log = h("ul", { className: "log" });
   const on = h("input", { type: "date", value: today(), max: today() });
   const text = h("textarea", { rows: 2, maxLength: 5000 });
   s.values = () => ({ date: on.value, text: text.value });
@@ -539,7 +540,11 @@ function detail(id) {
     const key = mine.map(e => e.id).join();
     if (key === shown && log.childElementCount) return;  // laddar inte om bilder i onödan
     shown = key;
-    log.replaceChildren(...(mine.length ? mine.map(e => h("li", {},
+    // Foton med en text som börjar "Ur manualen" är instruktioner och ligger överst i stället för i historiken.
+    const isGuide = e => e.kind === "photo" && /^ur manualen/i.test(e.body);
+    guide.replaceChildren(...mine.filter(isGuide).map(e => h("figure", {}, photo(e.photo_path, e.body), h("figcaption", { className: "dim small" }, `${e.body}. Tryck för att förstora.`))));
+    const past = mine.filter(e => !isGuide(e));
+    log.replaceChildren(...(past.length ? past.map(e => h("li", {},
       h("span", { className: "dim small" }, `${{ done: "Klart", note: "Anteckning", photo: "Foto" }[e.kind]} · ${fmt(e.on_date)} · ${nameOf(e.user_id)}`),
       e.body && h("p", { className: "notes" }, e.body),
       e.photo_path && photo(e.photo_path, e.body || `Foto till ${t.title}`),
@@ -548,7 +553,7 @@ function detail(id) {
             check(await sb.from("entries").update({ deleted: true }).eq("id", e.id));
           }, ev.target) }, e.kind === "done" ? "Ångra" : "Ta bort"))) : [h("li", { className: "dim" }, "Inget än.")]));
   };
-  s.body.append(top, report, h("h3", {}, "Historik"), log);
+  s.body.append(top, guide, report, h("h3", {}, "Historik"), log);
   s.refresh();
 }
 
